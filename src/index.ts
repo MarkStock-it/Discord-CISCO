@@ -13,6 +13,7 @@ import { data as rsvpCommand, execute as executeRsvps } from './commands/rsvps';
 import { data as digestCommand, execute as executeDigest } from './commands/digest';
 import { data as leaderboardCommand, execute as executeLeaderboard } from './commands/leaderboard';
 import { data as myscoreCommand, execute as executeMyscore } from './commands/myscore';
+import { data as challengeCommand, execute as executeChallenge } from './commands/challenge';
 import { handleButtonInteraction, handleAnnouncementFeedbackModal } from './handlers/buttonInteractions';
 import { handleApprovalButton } from './handlers/approvalButtons';
 import { handleRoleSelect } from './handlers/roleSelect';
@@ -30,7 +31,7 @@ const client = new Client({
 
 client.commands = new Collection();
 
-const commands = [announceCommand.toJSON(), feedbackCommand.toJSON(), editCommand.toJSON(), deleteCommand.toJSON(), findCommand.toJSON(), rsvpCommand.toJSON(), digestCommand.toJSON(), leaderboardCommand.toJSON(), myscoreCommand.toJSON()];
+const commands = [announceCommand.toJSON(), feedbackCommand.toJSON(), editCommand.toJSON(), deleteCommand.toJSON(), findCommand.toJSON(), rsvpCommand.toJSON(), digestCommand.toJSON(), leaderboardCommand.toJSON(), myscoreCommand.toJSON(), challengeCommand.toJSON()];
 
 async function registerCommands() {
   const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN || '');
@@ -88,6 +89,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
       if (interaction.commandName === 'myscore') {
         await executeMyscore(interaction);
+        return;
+      }
+      if (interaction.commandName === 'challenge') {
+        await executeChallenge(interaction);
         return;
       }
     }

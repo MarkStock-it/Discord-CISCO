@@ -6,6 +6,8 @@ dotenv.config();
 validateEnvironment();
 
 const apiKey = process.env.GEMINI_API_KEY;
+const modelName = process.env.GEMINI_MODEL || 'gemini-3.5-flash';
+const DEFAULT_GEMINI_TIMEOUT_MS = 15_000;
 
 const TOPICS = [
   'arrays', 'strings', 'recursion', 'loops & conditionals', 'sorting basics',
@@ -14,6 +16,31 @@ const TOPICS = [
 
 let model: ReturnType<GoogleGenerativeAI['getGenerativeModel']> | null = null;
 
+function getGeminiTimeoutMs() {
+  const configuredTimeout = Number(process.env.GEMINI_TIMEOUT_MS);
+  return Number.isFinite(configuredTimeout) && configuredTimeout > 0
+    ? configuredTimeout
+    : DEFAULT_GEMINI_TIMEOUT_MS;
+}
+
+async function withTimeout<T>(operation: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`Gemini request timed out after ${timeoutMs}ms`)),
+          timeoutMs,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function getModel() {
   if (!model) {
     if (!apiKey) {
@@ -21,7 +48,7 @@ function getModel() {
     }
 
     const genAI = new GoogleGenerativeAI(apiKey);
-    model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+    model = genAI.getGenerativeModel({ model: modelName });
   }
 
   return model;
@@ -42,7 +69,10 @@ Respond with ONLY valid JSON, no markdown fences:
 `.trim();
 
   try {
-    const result = await getModel().generateContent(prompt);
+    const result = await withTimeout(
+      getModel().generateContent(prompt),
+      getGeminiTimeoutMs(),
+    );
     const text = result.response.text().replace(/```json|```/g, '').trim();
     return JSON.parse(text) as { question: string; expectedApproach: string };
   } catch (error) {
@@ -88,7 +118,10 @@ export async function summarizeAnnouncement(overview: string) {
   const prompt = `Summarize this university department announcement clearly and concisely for students. Keep it under 100 words. Preserve dates, deadlines, and action items exactly.\n\n${overview}`;
 
   try {
-    const result = await getModel().generateContent(prompt);
+    const result = await withTimeout(
+      getModel().generateContent(prompt),
+      getGeminiTimeoutMs(),
+    );
     const response = await result.response;
     return response.text();
   } catch (error) {

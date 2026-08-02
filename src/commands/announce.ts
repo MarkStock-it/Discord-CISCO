@@ -108,6 +108,7 @@ export async function handleModalSubmit(interaction: ModalSubmitInteraction) {
 
   await interaction.deferReply({ ephemeral: true });
 
+  try {
   const title = interaction.fields.getTextInputValue('title');
   const overview = interaction.fields.getTextInputValue('overview');
   const eventTime = interaction.fields.getTextInputValue('event_time') || null;
@@ -141,5 +142,11 @@ export async function handleModalSubmit(interaction: ModalSubmitInteraction) {
     await interaction.editReply({ content: 'Announcement saved, but the configured announcement channel could not be found.' });
   } else {
     await interaction.editReply({ content: `Announcement posted to ${sanitizeDiscordText(result.message?.channel?.toString() ?? 'the configured channel')}.` });
+  }
+  } catch (error) {
+    console.error('Announcement submission failed:', error);
+    await interaction.editReply({
+      content: 'The announcement could not be submitted. Please try again in a moment.',
+    }).catch(() => null);
   }
 }

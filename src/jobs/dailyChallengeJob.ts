@@ -9,11 +9,19 @@ export async function postDailyChallenge(client: Client) {
   const channelId = process.env.CHALLENGE_CHANNEL_ID;
   if (!channelId) {
     console.warn('CHALLENGE_CHANNEL_ID is not set; skipping challenge post.');
-    return;
+    return {
+      posted: false as const,
+      reason: 'CHALLENGE_CHANNEL_ID is not configured.',
+    };
   }
 
   const channel = (await client.channels.fetch(channelId).catch(() => null)) as TextChannel | null;
-  if (!channel) return;
+  if (!channel || !channel.isTextBased()) {
+    return {
+      posted: false as const,
+      reason: 'The configured challenge channel could not be found.',
+    };
+  }
 
   const topic = pickTopic(getRecentTopics(7));
   const difficulty = DIFFICULTIES[Math.floor(Math.random() * DIFFICULTIES.length)];
@@ -38,10 +46,13 @@ export async function postDailyChallenge(client: Client) {
 
   const msg = await channel.send({ embeds: [embed], components: [row] });
   setChallengePosted(id, channel.id, msg.id);
+  return { posted: true as const, channel, message: msg };
 }
 
 export function scheduleDailyChallenge(client: Client) {
   cron.schedule('0 9 * * *', () => {
-    void postDailyChallenge(client);
+    void postDailyChallenge(client).catch((error) => {
+      console.error('Daily challenge post failed:', error);
+    });
   });
 }
