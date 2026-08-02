@@ -60,6 +60,45 @@ function initDb() {
       user_id TEXT PRIMARY KEY,
       subscribed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+
+    CREATE TABLE IF NOT EXISTS challenges (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      question TEXT NOT NULL,
+      expected_approach TEXT NOT NULL,
+      difficulty TEXT NOT NULL,
+      topic TEXT NOT NULL,
+      posted_channel_id TEXT,
+      posted_message_id TEXT,
+      first_blood_user_id TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS challenge_submissions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      challenge_id INTEGER NOT NULL,
+      user_id TEXT NOT NULL,
+      answer_text TEXT NOT NULL,
+      is_correct INTEGER NOT NULL,
+      points_awarded INTEGER NOT NULL DEFAULT 0,
+      submitted_at TEXT NOT NULL,
+      UNIQUE(challenge_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS scores (
+      user_id TEXT PRIMARY KEY,
+      points INTEGER NOT NULL DEFAULT 0,
+      streak INTEGER NOT NULL DEFAULT 0,
+      last_solved_date TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS monthly_archive (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      month TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      points INTEGER NOT NULL,
+      rank INTEGER NOT NULL,
+      archived_at TEXT NOT NULL
+    );
   `);
 }
 
@@ -67,6 +106,106 @@ initDb();
 
 export function getDb() {
   return db;
+}
+
+export function insertChallenge(c: {
+  question: string; expectedApproach: string; difficulty: string; topic: string;
+}) {
+  const stmt = db.prepare(`
+    INSERT INTO challenges (question, expected_approach, difficulty, topic, created_at)
+    VALUES (@question, @expectedApproach, @difficulty, @topic, @createdAt)
+  `);
+  const info = stmt.run({ ...c, createdAt: new Date().toISOString() });
+  return info.lastInsertRowid as number;
+}
+
+export function setChallengePosted(id: number, channelId: string, messageId: string) {
+  db.prepare(`UPDATE challenges SET posted_channel_id = ?, posted_message_id = ? WHERE id = ?`)
+    .run(channelId, messageId, id);
+}
+
+export function getChallenge(id: number) {
+  return db.prepare(`SELECT * FROM challenges WHERE id = ?`).get(id) as any;
+}
+
+export function getLatestChallenge() {
+  return db.prepare(`SELECT * FROM challenges ORDER BY id DESC LIMIT 1`).get() as any;
+}
+
+export function getRecentTopics(days = 7) {
+  return db.prepare(`
+    SELECT DISTINCT topic FROM challenges
+    WHERE created_at >= datetime('now', ?)
+  `).all(`-${days} days`).map((r: any) => r.topic) as string[];
+}
+
+export function hasSubmitted(challengeId: number, userId: string) {
+  return !!db.prepare(`
+    SELECT 1 FROM challenge_submissions WHERE challenge_id = ? AND user_id = ?
+  `).get(challengeId, userId);
+}
+
+export function insertSubmission(s: {
+  challengeId: number; userId: string; answerText: string; isCorrect: boolean; points: number;
+}) {
+  db.prepare(`
+    INSERT INTO challenge_submissions (challenge_id, user_id, answer_text, is_correct, points_awarded, submitted_at)
+    VALUES (@challengeId, @userId, @answerText, @isCorrect, @points, @submittedAt)
+  `).run({ ...s, isCorrect: s.isCorrect ? 1 : 0, submittedAt: new Date().toISOString() });
+}
+
+export function markFirstBlood(challengeId: number, userId: string) {
+  db.prepare(`UPDATE challenges SET first_blood_user_id = ? WHERE id = ? AND first_blood_user_id IS NULL`)
+    .run(userId, challengeId);
+}
+
+export function getScore(userId: string) {
+  return db.prepare(`SELECT * FROM scores WHERE user_id = ?`).get(userId) as
+    { user_id: string; points: number; streak: number; last_solved_date: string | null } | undefined;
+}
+
+export function upsertScoreOnCorrectSolve(userId: string, pointsToAdd: number) {
+  const today = new Date().toISOString().slice(0, 10);
+  const existing = getScore(userId);
+
+  if (!existing) {
+    db.prepare(`
+      INSERT INTO scores (user_id, points, streak, last_solved_date) VALUES (?, ?, 1, ?)
+    `).run(userId, pointsToAdd, today);
+    return { streak: 1 };
+  }
+
+  const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  const streakContinues = existing.last_solved_date === yesterday;
+  const newStreak = streakContinues ? existing.streak + 1 : 1;
+
+  db.prepare(`
+    UPDATE scores SET points = points + ?, streak = ?, last_solved_date = ? WHERE user_id = ?
+  `).run(pointsToAdd, newStreak, today, userId);
+
+  return { streak: newStreak };
+}
+
+export function getLeaderboard(limit = 10) {
+  return db.prepare(`SELECT * FROM scores ORDER BY points DESC LIMIT ?`).all(limit) as
+    { user_id: string; points: number; streak: number }[];
+}
+
+export function archiveAndResetMonth() {
+  const month = new Date().toISOString().slice(0, 7);
+  const top = db.prepare(`SELECT * FROM scores ORDER BY points DESC`).all() as
+    { user_id: string; points: number }[];
+
+  const insert = db.prepare(`
+    INSERT INTO monthly_archive (month, user_id, points, rank, archived_at)
+    VALUES (?, ?, ?, ?, ?)
+  `);
+  const now = new Date().toISOString();
+  top.forEach((row, i) => insert.run(month, row.user_id, row.points, i + 1, now));
+
+  db.prepare(`UPDATE scores SET points = 0, streak = 0, last_solved_date = NULL`).run();
+
+  return top.slice(0, 3);
 }
 
 export function createAnnouncement(
