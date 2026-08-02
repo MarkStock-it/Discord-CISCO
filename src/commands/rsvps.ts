@@ -1,5 +1,6 @@
 import { ChatInputCommandInteraction, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
 import { getAnnouncementById, getRsvpsForAnnouncement } from '../lib/db';
+import { isOwnerOrAuthorizedRole } from '../lib/config';
 
 export const data = new SlashCommandBuilder()
   .setName('rsvps')
@@ -8,6 +9,11 @@ export const data = new SlashCommandBuilder()
   .addIntegerOption((option) => option.setName('announcement_id').setDescription('Announcement ID').setRequired(true));
 
 export async function execute(interaction: ChatInputCommandInteraction) {
+  if (!isOwnerOrAuthorizedRole(interaction)) {
+    await interaction.reply({ content: 'Only the server owner or an authorized role can use this command.', ephemeral: true });
+    return;
+  }
+
   const id = interaction.options.getInteger('announcement_id', true);
   const announcement = getAnnouncementById(id);
   if (!announcement) {

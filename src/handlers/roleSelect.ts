@@ -1,14 +1,14 @@
-import { StringSelectMenuBuilder, ActionRowBuilder, StringSelectMenuInteraction, ComponentType } from 'discord.js';
+import { StringSelectMenuBuilder, ActionRowBuilder, StringSelectMenuInteraction, ChatInputCommandInteraction, Role } from 'discord.js';
 
-export async function createRoleSelect(interaction: any, announcementId: number) {
+export async function createRoleSelect(interaction: ChatInputCommandInteraction, announcementId: number) {
   const select = new StringSelectMenuBuilder()
     .setCustomId(`role-select:${announcementId}`)
     .setPlaceholder('Select a role to ping')
     .addOptions(
-      interaction.guild.roles.cache.map((role: any) => ({
+      interaction.guild?.roles.cache.map((role: Role) => ({
         label: role.name,
         value: role.id,
-      })).slice(0, 25),
+      })).slice(0, 25) ?? [],
     );
 
   const row = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(select);

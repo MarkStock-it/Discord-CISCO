@@ -11,6 +11,7 @@ if (!fs.existsSync(dbDir)) {
 
 const db = new Database(dbPath);
 db.pragma('journal_mode = WAL');
+db.pragma('foreign_keys = ON');
 
 function initDb() {
   db.exec(`
@@ -124,19 +125,48 @@ export function setChallengePosted(id: number, channelId: string, messageId: str
     .run(channelId, messageId, id);
 }
 
+interface ChallengeRow {
+  id: number;
+  question: string;
+  expected_approach: string;
+  difficulty: string;
+  topic: string;
+  posted_channel_id: string | null;
+  posted_message_id: string | null;
+  first_blood_user_id: string | null;
+  created_at: string;
+}
+
+interface AnnouncementRow {
+  id: number;
+  title: string;
+  raw_overview: string;
+  summary: string;
+  ppt_link: string | null;
+  fb_link: string | null;
+  channel_id: string;
+  message_id: string;
+  event_time: string | null;
+  target_role_id: string | null;
+  status: string;
+  reminder_sent: number;
+  created_at: string;
+}
+
 export function getChallenge(id: number) {
-  return db.prepare(`SELECT * FROM challenges WHERE id = ?`).get(id) as any;
+  return db.prepare(`SELECT * FROM challenges WHERE id = ?`).get(id) as ChallengeRow | undefined;
 }
 
 export function getLatestChallenge() {
-  return db.prepare(`SELECT * FROM challenges ORDER BY id DESC LIMIT 1`).get() as any;
+  return db.prepare(`SELECT * FROM challenges ORDER BY id DESC LIMIT 1`).get() as ChallengeRow | undefined;
 }
 
 export function getRecentTopics(days = 7) {
-  return db.prepare(`
+  const rows = db.prepare(`
     SELECT DISTINCT topic FROM challenges
     WHERE created_at >= datetime('now', ?)
-  `).all(`-${days} days`).map((r: any) => r.topic) as string[];
+  `).all(`-${days} days`) as Array<{ topic: string }>;
+  return rows.map((row) => row.topic);
 }
 
 export function hasSubmitted(challengeId: number, userId: string) {
@@ -240,7 +270,7 @@ export function getAnnouncementByMessageId(messageId: string) {
     SELECT * FROM announcements
     WHERE message_id = ?
   `);
-  return stmt.get(messageId) as any;
+  return stmt.get(messageId) as AnnouncementRow | undefined;
 }
 
 export function getAnnouncementById(id: number) {
@@ -248,7 +278,7 @@ export function getAnnouncementById(id: number) {
     SELECT * FROM announcements
     WHERE id = ?
   `);
-  return stmt.get(id) as any;
+  return stmt.get(id) as AnnouncementRow | undefined;
 }
 
 export function addFeedback(announcementId: number | null, userId: string, content: string, anonymous: boolean = false) {
@@ -275,7 +305,7 @@ export function getDmSession(userId: string) {
     SELECT * FROM dm_sessions
     WHERE user_id = ?
   `);
-  return stmt.get(userId) as any;
+  return stmt.get(userId) as { user_id: string; announcement_id: number; last_active: string } | undefined;
 }
 
 export function updateDmSessionLastActive(userId: string) {
@@ -292,7 +322,7 @@ export function getActiveDmSession(userId: string) {
     SELECT * FROM dm_sessions
     WHERE user_id = ? AND datetime(last_active) >= datetime('now', '-24 hours')
   `);
-  return stmt.get(userId) as any;
+  return stmt.get(userId) as { user_id: string; announcement_id: number; last_active: string } | undefined;
 }
 
 export function addRsvp(announcementId: number, userId: string) {
@@ -324,7 +354,7 @@ export function getAnnouncementsForReminder() {
       AND reminder_sent = 0
       AND datetime(event_time) BETWEEN datetime('now') AND datetime('now', '+2 hours')
   `);
-  return stmt.all() as any[];
+  return stmt.all() as AnnouncementRow[];
 }
 
 export function markReminderSent(id: number) {
@@ -375,8 +405,14 @@ export function updateAnnouncementDetails(
 }
 
 export function deleteAnnouncement(id: number) {
-  const stmt = db.prepare('DELETE FROM announcements WHERE id = ?');
-  return stmt.run(id);
+  const deleteRelated = db.transaction(() => {
+    db.prepare('DELETE FROM feedback WHERE announcement_id = ?').run(id);
+    db.prepare('DELETE FROM dm_sessions WHERE announcement_id = ?').run(id);
+    db.prepare('DELETE FROM rsvps WHERE announcement_id = ?').run(id);
+    db.prepare('DELETE FROM announcements WHERE id = ?').run(id);
+  });
+
+  return deleteRelated();
 }
 
 export function findAnnouncements(query: string) {

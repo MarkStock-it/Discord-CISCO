@@ -2,10 +2,12 @@ import {
   ActionRowBuilder,
   ButtonInteraction,
   ModalBuilder,
+  ModalSubmitInteraction,
   TextInputBuilder,
   TextInputStyle,
 } from 'discord.js';
 import { upsertDmSession, addFeedback, getAnnouncementById } from '../lib/db';
+import { sanitizeDiscordText } from '../lib/config';
 
 export async function handleButtonInteraction(interaction: ButtonInteraction) {
   if (interaction.customId.startsWith('ask:')) {
@@ -18,7 +20,7 @@ export async function handleButtonInteraction(interaction: ButtonInteraction) {
     }
 
     await interaction.reply({ content: 'Check your DMs!', ephemeral: true });
-    await interaction.user.send(`Hey! Ask me anything about **${announcement.title}**.`);
+    await interaction.user.send(`Hey! Ask me anything about **${sanitizeDiscordText(announcement.title)}**.`);
     upsertDmSession(interaction.user.id, announcement.id);
     return;
   }
@@ -56,7 +58,7 @@ export async function handleButtonInteraction(interaction: ButtonInteraction) {
   }
 }
 
-export async function handleAnnouncementFeedbackModal(interaction: any) {
+export async function handleAnnouncementFeedbackModal(interaction: ModalSubmitInteraction) {
   if (!interaction.customId.startsWith('feedback-announcement:')) return;
 
   await interaction.deferReply({ ephemeral: true });
@@ -76,9 +78,9 @@ export async function handleAnnouncementFeedbackModal(interaction: any) {
     const ownerUser = await interaction.client.users.fetch(ownerId).catch(() => null);
     if (ownerUser) {
       if (anonymous) {
-        await ownerUser.send(`Anonymous feedback on '${announcement.title}': ${message}`);
+        await ownerUser.send(`Anonymous feedback on '${sanitizeDiscordText(announcement.title)}': ${sanitizeDiscordText(message)}`);
       } else {
-        await ownerUser.send(`Feedback on '${announcement.title}' from ${interaction.user.tag}: ${message}`);
+        await ownerUser.send(`Feedback on '${sanitizeDiscordText(announcement.title)}' from ${interaction.user.tag}: ${sanitizeDiscordText(message)}`);
       }
     }
   }

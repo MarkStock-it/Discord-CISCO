@@ -2,7 +2,6 @@ import {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
-  EmbedBuilder,
   ModalBuilder,
   ModalSubmitInteraction,
   SlashCommandBuilder,
@@ -10,10 +9,11 @@ import {
   TextInputStyle,
   PermissionFlagsBits,
   CommandInteraction,
-  Message,
 } from 'discord.js';
-import { createAnnouncement, updateAnnouncementMessageId, getAnnouncementById, updateAnnouncementStatus } from '../lib/db';
+import { createAnnouncement, updateAnnouncementMessageId } from '../lib/db';
 import { summarizeAnnouncement } from '../lib/gemini';
+import { buildAnnouncementButtons, buildAnnouncementEmbed } from '../lib/announcementUtils';
+import { isOwnerOrAuthorizedRole, sanitizeDiscordText } from '../lib/config';
 
 export async function postAnnouncement(
   interaction: ModalSubmitInteraction | CommandInteraction,
@@ -35,21 +35,8 @@ export async function postAnnouncement(
   }
 
   const content = targetRoleId ? `<@&${targetRoleId}>` : '';
-  const embed = new EmbedBuilder().setTitle(title).setDescription(summary).setFooter({ text: 'DCISM-HELPER' });
-
-  const buttons = [
-    new ButtonBuilder().setCustomId(`ask:${announcementId}`).setLabel('💬 Ask DCISM-HELPER').setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId(`feedback:${announcementId}`).setLabel('📝 Feedback').setStyle(ButtonStyle.Secondary),
-  ];
-
-  if (pptLink) {
-    buttons.unshift(new ButtonBuilder().setLabel('📎 PPT').setStyle(ButtonStyle.Link).setURL(pptLink));
-  }
-  if (fbLink) {
-    buttons.splice(buttons.length === 2 ? 1 : 0, 0, new ButtonBuilder().setLabel('📘 Facebook').setStyle(ButtonStyle.Link).setURL(fbLink));
-  }
-
-  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(...buttons);
+  const embed = buildAnnouncementEmbed(title, summary);
+  const row = buildAnnouncementButtons(announcementId, pptLink, fbLink);
   const message = await channel.send({ content, embeds: [embed], components: [row] });
   updateAnnouncementMessageId(announcementId, message.id);
   return { announcementId, posted: true, message };
@@ -66,12 +53,7 @@ export async function execute(interaction: CommandInteraction) {
     return;
   }
 
-  const isOwner = interaction.user.id === process.env.OWNER_ID;
-  const ownerRoleId = process.env.DISCORD_OWNER_ROLE_ID;
-  const memberWithRoles = interaction.member as typeof interaction.member & { roles: { cache: { has: (id: string) => boolean } } };
-  const hasOwnerRole = Boolean(ownerRoleId && memberWithRoles.roles.cache.has(ownerRoleId));
-
-  if (!isOwner && !hasOwnerRole) {
+  if (!isOwnerOrAuthorizedRole(interaction)) {
     await interaction.reply({ content: 'Only the server owner or an authorized role can use this command.', ephemeral: true });
     return;
   }
@@ -142,7 +124,7 @@ export async function handleModalSubmit(interaction: ModalSubmitInteraction) {
       const ownerUser = await interaction.client.users.fetch(ownerId).catch(() => null);
       if (ownerUser) {
         const summary = await summarizeAnnouncement(overview);
-        const embed = new EmbedBuilder().setTitle(title).setDescription(summary).setFooter({ text: 'DCISM-HELPER' });
+        const embed = buildAnnouncementEmbed(title, summary);
         const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
           new ButtonBuilder().setCustomId(`approval:approve:${announcementId}`).setLabel('✅ Approve').setStyle(ButtonStyle.Success),
           new ButtonBuilder().setCustomId(`approval:reject:${announcementId}`).setLabel('✏️ Reject').setStyle(ButtonStyle.Danger),
@@ -158,6 +140,6 @@ export async function handleModalSubmit(interaction: ModalSubmitInteraction) {
   if (!result.posted) {
     await interaction.editReply({ content: 'Announcement saved, but the configured announcement channel could not be found.' });
   } else {
-    await interaction.editReply({ content: `Announcement posted to ${result.message?.channel}.` });
+    await interaction.editReply({ content: `Announcement posted to ${sanitizeDiscordText(result.message?.channel?.toString() ?? 'the configured channel')}.` });
   }
 }

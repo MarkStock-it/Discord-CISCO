@@ -1,7 +1,6 @@
 import {
   ActionRowBuilder,
   ChatInputCommandInteraction,
-  EmbedBuilder,
   ModalBuilder,
   ModalSubmitInteraction,
   PermissionFlagsBits,
@@ -9,17 +8,25 @@ import {
   TextInputBuilder,
   TextInputStyle,
 } from 'discord.js';
-import { getAnnouncementById, updateAnnouncementDetails, updateAnnouncementMessageId } from '../lib/db';
+import { getAnnouncementById, updateAnnouncementDetails } from '../lib/db';
 import { summarizeAnnouncement } from '../lib/gemini';
+import { buildAnnouncementEmbed } from '../lib/announcementUtils';
+import { isOwnerOrAuthorizedRole } from '../lib/config';
 
 export const data = new SlashCommandBuilder()
   .setName('edit')
   .setDescription('Edit an existing announcement')
-  .setDefaultMemberPermissions(PermissionFlagsBits.Administrator);
+  .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+  .addIntegerOption((option) => option.setName('announcement_id').setDescription('Announcement ID').setRequired(true));
 
 export async function execute(interaction: ChatInputCommandInteraction) {
   if (!interaction.guild || !interaction.member) {
     await interaction.reply({ content: 'This command must be used in a server.', ephemeral: true });
+    return;
+  }
+
+  if (!isOwnerOrAuthorizedRole(interaction)) {
+    await interaction.reply({ content: 'Only the server owner or an authorized role can use this command.', ephemeral: true });
     return;
   }
 
@@ -70,7 +77,7 @@ export async function handleModalSubmit(interaction: ModalSubmitInteraction) {
   if (channel?.isTextBased()) {
     const message = await channel.messages.fetch(announcement.message_id).catch(() => null);
     if (message) {
-      const embed = new EmbedBuilder().setTitle(title).setDescription(summary).setFooter({ text: 'DCISM-HELPER' });
+      const embed = buildAnnouncementEmbed(title, summary);
       await message.edit({ embeds: [embed] });
     }
   }

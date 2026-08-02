@@ -1,5 +1,6 @@
 import { ChatInputCommandInteraction, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
 import { deleteAnnouncement, getAnnouncementById } from '../lib/db';
+import { isOwnerOrAuthorizedRole } from '../lib/config';
 
 export const data = new SlashCommandBuilder()
   .setName('delete')
@@ -10,6 +11,11 @@ export const data = new SlashCommandBuilder()
 export async function execute(interaction: ChatInputCommandInteraction) {
   if (!interaction.guild) {
     await interaction.reply({ content: 'This command must be used in a server.', ephemeral: true });
+    return;
+  }
+
+  if (!isOwnerOrAuthorizedRole(interaction)) {
+    await interaction.reply({ content: 'Only the server owner or an authorized role can use this command.', ephemeral: true });
     return;
   }
 
