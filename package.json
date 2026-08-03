@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "@google/genai": "^2.15.0",
-    "better-sqlite3": "^11.9.1",
+    "better-sqlite3": "^13.0.2",
     "discord.js": "^14.17.0",
     "dotenv": "^16.4.2",
     "luxon": "^3.7.2",
