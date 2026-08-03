@@ -97,7 +97,10 @@ export async function handleModalSubmit(interaction: ModalSubmitInteraction): Pr
   const title = interaction.fields.getTextInputValue('title').trim();
   const overview = interaction.fields.getTextInputValue('overview').trim();
   const links = parseAnnouncementLinks(interaction.fields.getTextInputValue('links'));
-  const summary = await summarizeAnnouncement(overview);
+  const summary =
+    overview === announcement.raw_overview
+      ? announcement.summary
+      : await summarizeAnnouncement(overview);
 
   announcements.updateDetails(interaction.guildId, parsed.entityId, {
     title,

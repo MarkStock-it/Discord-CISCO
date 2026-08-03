@@ -23,6 +23,8 @@ const environmentSchema = z
     GEMINI_MODEL: z.string().min(1).default('gemini-3.5-flash'),
     GEMINI_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(60_000).default(15_000),
     GEMINI_MAX_RETRIES: z.coerce.number().int().min(0).max(3).default(2),
+    GEMINI_MIN_INTERVAL_MS: z.coerce.number().int().min(1_000).max(60_000).default(5_000),
+    GEMINI_DAILY_REQUEST_LIMIT: z.coerce.number().int().min(1).max(10_000).default(200),
     REQUIRE_APPROVAL: booleanString,
     CHALLENGE_CHANNEL_ID: snowflake.optional(),
     TZ: z

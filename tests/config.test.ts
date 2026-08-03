@@ -15,6 +15,8 @@ describe('environment validation', () => {
     expect(config.GEMINI_API_KEY).toBeUndefined();
     expect(config.TZ).toBe('Asia/Manila');
     expect(config.GEMINI_TIMEOUT_MS).toBe(15_000);
+    expect(config.GEMINI_MIN_INTERVAL_MS).toBe(5_000);
+    expect(config.GEMINI_DAILY_REQUEST_LIMIT).toBe(200);
   });
 
   it('rejects missing Discord credentials without exposing values', () => {

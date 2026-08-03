@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { parseStructuredResponse, summarizeAnnouncement } from '../src/lib/gemini';
+import {
+  GEMINI_INPUT_LIMITS,
+  parseStructuredResponse,
+  summarizeAnnouncement,
+} from '../src/lib/gemini';
 import { resetConfigForTests } from '../src/lib/config';
 
 const validEnvironment = {
@@ -29,5 +33,10 @@ describe('Gemini validation and fallback', () => {
   it('keeps announcements usable when AI is disabled', async () => {
     const overview = 'Enrollment closes on August 10 at 5:00 PM.';
     await expect(summarizeAnnouncement(overview)).resolves.toBe(overview);
+  });
+
+  it('caps long announcement input before using the fallback', async () => {
+    const overview = 'x'.repeat(GEMINI_INPUT_LIMITS.announcement + 1_000);
+    await expect(summarizeAnnouncement(overview)).resolves.toHaveLength(1_900);
   });
 });
