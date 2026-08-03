@@ -26,11 +26,12 @@ describe('database migrations', () => {
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
       .all() as Array<{ name: string }>;
 
-    expect(first.currentVersion).toBe(6);
-    expect(first.applied).toHaveLength(6);
+    expect(first.currentVersion).toBe(7);
+    expect(first.applied).toHaveLength(7);
     expect(second.applied).toEqual([]);
     expect(tables.map((row) => row.name)).toContain('audit_logs');
     expect(tables.map((row) => row.name)).toContain('score_ledger');
+    expect(tables.map((row) => row.name)).toContain('announcement_links');
     database.close();
   });
 

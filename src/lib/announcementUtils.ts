@@ -1,21 +1,37 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from 'discord.js';
-import { sanitizeDiscordText } from './config';
 import { buildCustomId } from '../interactions/customId';
+import { MAX_LINK_BUTTONS, type AnnouncementLink } from './announcementLinks';
+import { sanitizeDiscordText } from './config';
 
-export function buildAnnouncementEmbed(title: string, description: string) {
-  return new EmbedBuilder()
+export function buildAnnouncementEmbed(
+  title: string,
+  description: string,
+  links: AnnouncementLink[] = [],
+) {
+  const embed = new EmbedBuilder()
     .setTitle(sanitizeDiscordText(title))
     .setDescription(sanitizeDiscordText(description))
     .setColor(0x2563eb)
     .setFooter({ text: 'DCISM-HELPER · Community updates' });
+  if (links.length > MAX_LINK_BUTTONS) {
+    embed.addFields({
+      name: 'More links',
+      value: `${links.length - MAX_LINK_BUTTONS} additional link(s) are available through “Ask about this”.`,
+    });
+  }
+  return embed;
 }
 
 export function buildAnnouncementButtons(
   announcementId: number,
-  pptLink: string | null,
-  fbLink: string | null,
-) {
-  const buttons: ButtonBuilder[] = [
+  links: AnnouncementLink[],
+): ActionRowBuilder<ButtonBuilder>[] {
+  const buttons = links
+    .slice(0, MAX_LINK_BUTTONS)
+    .map(({ label, url }) =>
+      new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link).setURL(url),
+    );
+  buttons.push(
     new ButtonBuilder()
       .setCustomId(buildCustomId('announcement', 'ask', announcementId))
       .setLabel('Ask about this')
@@ -26,20 +42,13 @@ export function buildAnnouncementButtons(
       .setLabel('Send feedback')
       .setEmoji('📝')
       .setStyle(ButtonStyle.Secondary),
-  ];
+  );
 
-  if (pptLink) {
-    buttons.unshift(
-      new ButtonBuilder().setLabel('📎 PPT').setStyle(ButtonStyle.Link).setURL(pptLink),
+  const rows: ActionRowBuilder<ButtonBuilder>[] = [];
+  for (let index = 0; index < buttons.length; index += 5) {
+    rows.push(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(...buttons.slice(index, index + 5)),
     );
   }
-  if (fbLink) {
-    buttons.splice(
-      buttons.length === 2 ? 1 : 0,
-      0,
-      new ButtonBuilder().setLabel('📘 Facebook').setStyle(ButtonStyle.Link).setURL(fbLink),
-    );
-  }
-
-  return new ActionRowBuilder<ButtonBuilder>().addComponents(...buttons);
+  return rows;
 }

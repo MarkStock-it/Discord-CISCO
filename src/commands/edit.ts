@@ -14,6 +14,7 @@ import { parseCustomId } from '../interactions/customId';
 import { UserInputError } from '../lib/errors';
 import { summarizeAnnouncement } from '../lib/gemini';
 import { buildAnnouncementButtons, buildAnnouncementEmbed } from '../lib/announcementUtils';
+import { formatAnnouncementLinks, parseAnnouncementLinks } from '../lib/announcementLinks';
 import type { BotCommand } from './types';
 
 const announcements = new AnnouncementsRepository();
@@ -67,25 +68,17 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
     .setMaxLength(4_000)
     .setRequired(true)
     .setValue(announcement.raw_overview.slice(0, 4_000));
-  const pptInput = new TextInputBuilder()
-    .setCustomId('ppt_link')
-    .setLabel('Presentation link')
-    .setStyle(TextInputStyle.Short)
-    .setMaxLength(500)
+  const linksInput = new TextInputBuilder()
+    .setCustomId('links')
+    .setLabel('Links: one “Label | URL” per line')
+    .setStyle(TextInputStyle.Paragraph)
+    .setMaxLength(4_000)
     .setRequired(false)
-    .setValue((announcement.ppt_link ?? '').slice(0, 500));
-  const fbInput = new TextInputBuilder()
-    .setCustomId('fb_link')
-    .setLabel('Facebook link')
-    .setStyle(TextInputStyle.Short)
-    .setMaxLength(500)
-    .setRequired(false)
-    .setValue((announcement.fb_link ?? '').slice(0, 500));
+    .setValue(formatAnnouncementLinks(announcement.links).slice(0, 4_000));
   modal.addComponents(
     new ActionRowBuilder<TextInputBuilder>().addComponents(titleInput),
     new ActionRowBuilder<TextInputBuilder>().addComponents(overviewInput),
-    new ActionRowBuilder<TextInputBuilder>().addComponents(pptInput),
-    new ActionRowBuilder<TextInputBuilder>().addComponents(fbInput),
+    new ActionRowBuilder<TextInputBuilder>().addComponents(linksInput),
   );
   await interaction.showModal(modal);
 }
@@ -103,16 +96,14 @@ export async function handleModalSubmit(interaction: ModalSubmitInteraction): Pr
   }
   const title = interaction.fields.getTextInputValue('title').trim();
   const overview = interaction.fields.getTextInputValue('overview').trim();
-  const pptLink = interaction.fields.getTextInputValue('ppt_link').trim() || null;
-  const fbLink = interaction.fields.getTextInputValue('fb_link').trim() || null;
+  const links = parseAnnouncementLinks(interaction.fields.getTextInputValue('links'));
   const summary = await summarizeAnnouncement(overview);
 
   announcements.updateDetails(interaction.guildId, parsed.entityId, {
     title,
     rawOverview: overview,
     summary,
-    pptLink,
-    fbLink,
+    links,
     eventTime: announcement.event_time,
     targetRoleId: announcement.target_role_id,
   });
@@ -124,8 +115,8 @@ export async function handleModalSubmit(interaction: ModalSubmitInteraction): Pr
     const message = await channel.messages.fetch(announcement.message_id).catch(() => null);
     if (message) {
       await message.edit({
-        embeds: [buildAnnouncementEmbed(title, summary)],
-        components: [buildAnnouncementButtons(parsed.entityId, pptLink, fbLink)],
+        embeds: [buildAnnouncementEmbed(title, summary, links)],
+        components: buildAnnouncementButtons(parsed.entityId, links),
         allowedMentions: { parse: [] },
       });
     }

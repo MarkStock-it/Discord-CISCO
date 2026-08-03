@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { getDatabase } from '../connection';
+import type { AnnouncementLink } from '../../lib/announcementLinks';
 
 export interface AnnouncementRow {
   id: number;
@@ -7,8 +8,7 @@ export interface AnnouncementRow {
   title: string;
   raw_overview: string;
   summary: string;
-  ppt_link: string | null;
-  fb_link: string | null;
+  links: AnnouncementLink[];
   channel_id: string;
   message_id: string;
   event_time: string | null;
@@ -23,8 +23,7 @@ export interface AnnouncementInput {
   title: string;
   rawOverview: string;
   summary: string;
-  pptLink: string | null;
-  fbLink: string | null;
+  links: AnnouncementLink[];
   channelId: string;
   eventTime?: string | null;
   targetRoleId?: string | null;
@@ -35,41 +34,48 @@ export class AnnouncementsRepository {
   constructor(private readonly database: Database.Database = getDatabase()) {}
 
   create(input: AnnouncementInput): number {
-    const result = this.database
-      .prepare(
-        `INSERT INTO announcements (
-          guild_id, title, raw_overview, summary, ppt_link, fb_link, channel_id,
+    return this.database.transaction(() => {
+      const result = this.database
+        .prepare(
+          `INSERT INTO announcements (
+          guild_id, title, raw_overview, summary, channel_id,
           event_time, target_role_id, status
         ) VALUES (
-          @guildId, @title, @rawOverview, @summary, @pptLink, @fbLink, @channelId,
+          @guildId, @title, @rawOverview, @summary, @channelId,
           @eventTime, @targetRoleId, @status
         )`,
-      )
-      .run({
-        ...input,
-        eventTime: input.eventTime ?? null,
-        targetRoleId: input.targetRoleId ?? null,
-        status: input.status ?? 'approved',
-      });
-    return Number(result.lastInsertRowid);
+        )
+        .run({
+          ...input,
+          eventTime: input.eventTime ?? null,
+          targetRoleId: input.targetRoleId ?? null,
+          status: input.status ?? 'approved',
+        });
+      const id = Number(result.lastInsertRowid);
+      this.replaceLinks(id, input.links);
+      return id;
+    })();
   }
 
   findById(guildId: string, id: number): AnnouncementRow | undefined {
-    return this.database
+    const row = this.database
       .prepare('SELECT * FROM announcements WHERE guild_id = ? AND id = ?')
       .get(guildId, id) as AnnouncementRow | undefined;
+    return this.withLinks(row);
   }
 
   findByIdForOwnerApproval(id: number): AnnouncementRow | undefined {
-    return this.database
+    const row = this.database
       .prepare("SELECT * FROM announcements WHERE id = ? AND status = 'pending'")
       .get(id) as AnnouncementRow | undefined;
+    return this.withLinks(row);
   }
 
   findByMessageId(guildId: string, messageId: string): AnnouncementRow | undefined {
-    return this.database
+    const row = this.database
       .prepare('SELECT * FROM announcements WHERE guild_id = ? AND message_id = ?')
       .get(guildId, messageId) as AnnouncementRow | undefined;
+    return this.withLinks(row);
   }
 
   setMessageId(guildId: string, id: number, messageId: string): boolean {
@@ -93,27 +99,28 @@ export class AnnouncementsRepository {
     id: number,
     input: Omit<AnnouncementInput, 'guildId' | 'channelId' | 'status'>,
   ): boolean {
-    return (
-      this.database
-        .prepare(
-          `UPDATE announcements
+    return this.database.transaction(() => {
+      const changed =
+        this.database
+          .prepare(
+            `UPDATE announcements
            SET title = @title,
                raw_overview = @rawOverview,
                summary = @summary,
-               ppt_link = @pptLink,
-               fb_link = @fbLink,
                event_time = @eventTime,
                target_role_id = @targetRoleId
            WHERE guild_id = @guildId AND id = @id`,
-        )
-        .run({
-          guildId,
-          id,
-          ...input,
-          eventTime: input.eventTime ?? null,
-          targetRoleId: input.targetRoleId ?? null,
-        }).changes === 1
-    );
+          )
+          .run({
+            guildId,
+            id,
+            ...input,
+            eventTime: input.eventTime ?? null,
+            targetRoleId: input.targetRoleId ?? null,
+          }).changes === 1;
+      if (changed) this.replaceLinks(id, input.links);
+      return changed;
+    })();
   }
 
   delete(guildId: string, id: number): boolean {
@@ -138,7 +145,7 @@ export class AnnouncementsRepository {
 
   search(guildId: string, query: string, limit = 5): AnnouncementRow[] {
     const escapedQuery = query.replace(/[\\%_]/g, '\\$&');
-    return this.database
+    const rows = this.database
       .prepare(
         `SELECT * FROM announcements
          WHERE guild_id = ?
@@ -148,11 +155,12 @@ export class AnnouncementsRepository {
          LIMIT ?`,
       )
       .all(guildId, `%${escapedQuery}%`, `%${escapedQuery}%`, limit) as AnnouncementRow[];
+    return rows.map((row) => this.withLinks(row)!);
   }
 
   dueForReminder(nowIso: string, untilIso: string, guildId?: string): AnnouncementRow[] {
     const guildClause = guildId ? 'AND guild_id = @guildId' : '';
-    return this.database
+    const rows = this.database
       .prepare(
         `SELECT * FROM announcements
          WHERE event_time IS NOT NULL
@@ -162,6 +170,7 @@ export class AnnouncementsRepository {
            ${guildClause}`,
       )
       .all({ nowIso, untilIso, guildId }) as AnnouncementRow[];
+    return rows.map((row) => this.withLinks(row)!);
   }
 
   markReminderSent(guildId: string, id: number): boolean {
@@ -177,7 +186,7 @@ export class AnnouncementsRepository {
   }
 
   forDigest(guildId: string, startIso: string, endIso: string): AnnouncementRow[] {
-    return this.database
+    const rows = this.database
       .prepare(
         `SELECT * FROM announcements
          WHERE guild_id = ?
@@ -187,5 +196,26 @@ export class AnnouncementsRepository {
          LIMIT 50`,
       )
       .all(guildId, startIso, endIso) as AnnouncementRow[];
+    return rows.map((row) => this.withLinks(row)!);
+  }
+
+  private withLinks(row: AnnouncementRow | undefined): AnnouncementRow | undefined {
+    if (!row) return undefined;
+    row.links = this.database
+      .prepare(
+        'SELECT label, url FROM announcement_links WHERE announcement_id = ? ORDER BY position',
+      )
+      .all(row.id) as AnnouncementLink[];
+    return row;
+  }
+
+  private replaceLinks(announcementId: number, links: AnnouncementLink[]): void {
+    this.database
+      .prepare('DELETE FROM announcement_links WHERE announcement_id = ?')
+      .run(announcementId);
+    const insert = this.database.prepare(
+      'INSERT INTO announcement_links (announcement_id, label, url, position) VALUES (?, ?, ?, ?)',
+    );
+    links.forEach((link, position) => insert.run(announcementId, link.label, link.url, position));
   }
 }

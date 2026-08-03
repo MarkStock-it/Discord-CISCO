@@ -13,11 +13,12 @@ import {
   TextInputStyle,
 } from 'discord.js';
 import { AdministrationRepository, AnnouncementsRepository, type AnnouncementRow } from '../lib/db';
-import { getConfig, isSafeHttpUrl } from '../lib/config';
+import { getConfig } from '../lib/config';
 import { UserInputError } from '../lib/errors';
 import { summarizeAnnouncement } from '../lib/gemini';
 import { buildCustomId } from '../interactions/customId';
 import { buildAnnouncementButtons, buildAnnouncementEmbed } from '../lib/announcementUtils';
+import { parseAnnouncementLinks } from '../lib/announcementLinks';
 import type { BotCommand } from './types';
 
 const announcements = new AnnouncementsRepository();
@@ -60,25 +61,18 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
     .setStyle(TextInputStyle.Short)
     .setMaxLength(16)
     .setRequired(false);
-  const pptLinkInput = new TextInputBuilder()
-    .setCustomId('ppt_link')
-    .setLabel('Presentation link (optional)')
-    .setStyle(TextInputStyle.Short)
-    .setMaxLength(500)
-    .setRequired(false);
-  const fbLinkInput = new TextInputBuilder()
-    .setCustomId('fb_link')
-    .setLabel('Facebook link (optional)')
-    .setStyle(TextInputStyle.Short)
-    .setMaxLength(500)
+  const linksInput = new TextInputBuilder()
+    .setCustomId('links')
+    .setLabel('Links: one “Label | URL” per line')
+    .setStyle(TextInputStyle.Paragraph)
+    .setMaxLength(4_000)
     .setRequired(false);
 
   modal.addComponents(
     new ActionRowBuilder<TextInputBuilder>().addComponents(titleInput),
     new ActionRowBuilder<TextInputBuilder>().addComponents(overviewInput),
     new ActionRowBuilder<TextInputBuilder>().addComponents(eventTimeInput),
-    new ActionRowBuilder<TextInputBuilder>().addComponents(pptLinkInput),
-    new ActionRowBuilder<TextInputBuilder>().addComponents(fbLinkInput),
+    new ActionRowBuilder<TextInputBuilder>().addComponents(linksInput),
   );
   await interaction.showModal(modal);
 }
@@ -100,8 +94,7 @@ export async function handleModalSubmit(interaction: ModalSubmitInteraction): Pr
   const title = interaction.fields.getTextInputValue('title').trim();
   const overview = interaction.fields.getTextInputValue('overview').trim();
   const eventTimeText = interaction.fields.getTextInputValue('event_time').trim();
-  const pptLink = optionalUrl(interaction.fields.getTextInputValue('ppt_link'));
-  const fbLink = optionalUrl(interaction.fields.getTextInputValue('fb_link'));
+  const links = parseAnnouncementLinks(interaction.fields.getTextInputValue('links'));
   const eventTime = parseEventTime(eventTimeText, settings.timezone);
   const summary = await summarizeAnnouncement(overview);
   const channelId = settings.announcement_channel_id;
@@ -112,8 +105,7 @@ export async function handleModalSubmit(interaction: ModalSubmitInteraction): Pr
     title,
     rawOverview: overview,
     summary,
-    pptLink,
-    fbLink,
+    links,
     channelId,
     eventTime,
     status: settings.require_approval ? 'pending' : 'approved',
@@ -153,7 +145,11 @@ export async function publishStoredAnnouncement(
   const channel = await client.channels.fetch(announcement.channel_id).catch(() => null);
   if (!channel?.isSendable()) return false;
 
-  const embed = buildAnnouncementEmbed(announcement.title, announcement.summary).addFields({
+  const embed = buildAnnouncementEmbed(
+    announcement.title,
+    announcement.summary,
+    announcement.links,
+  ).addFields({
     name: 'Reference',
     value: `Announcement #${announcement.id}`,
     inline: true,
@@ -166,9 +162,7 @@ export async function publishStoredAnnouncement(
   const message = await channel.send({
     content: announcement.target_role_id ? `<@&${announcement.target_role_id}>` : undefined,
     embeds: [embed],
-    components: [
-      buildAnnouncementButtons(announcement.id, announcement.ppt_link, announcement.fb_link),
-    ],
+    components: buildAnnouncementButtons(announcement.id, announcement.links),
     allowedMentions: announcement.target_role_id
       ? { roles: [announcement.target_role_id], users: [], repliedUser: false }
       : { parse: [], repliedUser: false },
@@ -186,15 +180,6 @@ function parseEventTime(value: string, timezone: string): string | null {
     );
   }
   return parsed.toUTC().toISO();
-}
-
-function optionalUrl(value: string): string | null {
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  if (!isSafeHttpUrl(trimmed)) {
-    throw new UserInputError('Links must be valid http:// or https:// URLs.');
-  }
-  return trimmed;
 }
 
 async function sendApprovalRequest(

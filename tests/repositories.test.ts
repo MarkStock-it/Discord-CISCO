@@ -24,12 +24,14 @@ describe('repositories', () => {
       title: 'Test event',
       rawOverview: 'A sufficiently detailed event overview.',
       summary: 'Event summary',
-      pptLink: null,
-      fbLink: null,
+      links: [{ label: 'Slides', url: 'https://example.com/slides' }],
       channelId: '323456789012345678',
     });
 
     expect(announcements.findById(TEST_GUILD_ID, id)?.title).toBe('Test event');
+    expect(announcements.findById(TEST_GUILD_ID, id)?.links).toEqual([
+      { label: 'Slides', url: 'https://example.com/slides' },
+    ]);
     expect(announcements.findById(OTHER_GUILD_ID, id)).toBeUndefined();
     expect(community.setRsvp(TEST_GUILD_ID, id, '423456789012345678', true)).toBe(true);
     expect(community.setRsvp(TEST_GUILD_ID, id, '423456789012345678', true)).toBe(false);
