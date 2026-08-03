@@ -7,21 +7,33 @@ import {
   TextInputBuilder,
   TextInputStyle,
 } from 'discord.js';
-import { addFeedback } from '../lib/db';
+import { CommunityRepository } from '../lib/db';
+import type { BotCommand } from './types';
+import { anonymizeUserId } from '../lib/privacy';
+import { getConfig } from '../lib/config';
+
+const community = new CommunityRepository();
 
 export const data = new SlashCommandBuilder()
   .setName('feedback')
   .setDescription('Send feedback to the team');
 
+export const command: BotCommand = {
+  data,
+  execute,
+  guildOnly: true,
+  cooldownSeconds: 30,
+};
+
 export async function execute(interaction: ChatInputCommandInteraction) {
-  const modal = new ModalBuilder()
-    .setCustomId('feedback-modal')
-    .setTitle('Send feedback');
+  const modal = new ModalBuilder().setCustomId('feedback-modal').setTitle('Send feedback');
 
   const messageInput = new TextInputBuilder()
     .setCustomId('message')
     .setLabel('Message')
     .setStyle(TextInputStyle.Paragraph)
+    .setMinLength(5)
+    .setMaxLength(2_000)
     .setRequired(true);
 
   const anonymousInput = new TextInputBuilder()
@@ -43,17 +55,31 @@ export async function handleModalSubmit(interaction: ModalSubmitInteraction) {
   await interaction.deferReply({ ephemeral: true });
 
   const message = interaction.fields.getTextInputValue('message');
-  const anonymous = interaction.fields.getTextInputValue('anonymous').trim().toLowerCase() === 'yes';
-  addFeedback(null, interaction.user.id, message, anonymous);
+  const anonymous =
+    interaction.fields.getTextInputValue('anonymous').trim().toLowerCase() === 'yes';
+  if (!interaction.guildId) return;
+  community.addFeedback(
+    interaction.guildId,
+    null,
+    anonymous ? anonymizeUserId(interaction.user.id) : interaction.user.id,
+    message,
+    anonymous,
+  );
 
-  const ownerId = process.env.OWNER_ID;
+  const ownerId = getConfig().OWNER_ID;
   if (ownerId) {
     const ownerUser = await interaction.client.users.fetch(ownerId).catch(() => null);
     if (ownerUser) {
       if (anonymous) {
-        await ownerUser.send(`Anonymous feedback: ${message}`);
+        await ownerUser.send({
+          content: `Anonymous feedback: ${message}`,
+          allowedMentions: { parse: [] },
+        });
       } else {
-        await ownerUser.send(`Feedback from ${interaction.user.tag}: ${message}`);
+        await ownerUser.send({
+          content: `Feedback from ${interaction.user.tag}: ${message}`,
+          allowedMentions: { parse: [] },
+        });
       }
     }
   }

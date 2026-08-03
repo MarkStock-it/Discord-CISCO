@@ -1,14 +1,26 @@
 import { ChatInputCommandInteraction, SlashCommandBuilder } from 'discord.js';
-import { findAnnouncements } from '../lib/db';
+import { AnnouncementsRepository } from '../lib/db';
+import type { BotCommand } from './types';
+
+const announcements = new AnnouncementsRepository();
 
 export const data = new SlashCommandBuilder()
   .setName('find')
   .setDescription('Search announcements')
-  .addStringOption((option) => option.setName('query').setDescription('Search text').setRequired(true));
+  .addStringOption((option) =>
+    option
+      .setName('query')
+      .setDescription('Search text')
+      .setMinLength(2)
+      .setMaxLength(100)
+      .setRequired(true),
+  );
+
+export const command: BotCommand = { data, execute, guildOnly: true, cooldownSeconds: 3 };
 
 export async function execute(interaction: ChatInputCommandInteraction) {
   const query = interaction.options.getString('query', true);
-  const results = findAnnouncements(query);
+  const results = announcements.search(interaction.guildId!, query);
 
   if (results.length === 0) {
     await interaction.reply({ content: 'No matching announcements found.', ephemeral: true });
@@ -20,5 +32,9 @@ export async function execute(interaction: ChatInputCommandInteraction) {
     return `- ${item.title} — ${snippet} ([jump](https://discord.com/channels/${interaction.guildId}/${item.channel_id}/${item.message_id}))`;
   });
 
-  await interaction.reply({ content: lines.join('\n'), ephemeral: true });
+  await interaction.reply({
+    content: lines.join('\n'),
+    ephemeral: true,
+    allowedMentions: { parse: [] },
+  });
 }

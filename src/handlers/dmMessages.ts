@@ -1,23 +1,29 @@
-import { Client, Message } from 'discord.js';
+import type { Message } from 'discord.js';
+import { AnnouncementsRepository, CommunityRepository } from '../lib/db';
 import { answerFromContext } from '../lib/gemini';
-import { getActiveDmSession, getAnnouncementById, updateDmSessionLastActive } from '../lib/db';
 
-export async function handleDmMessage(message: Message) {
+const announcements = new AnnouncementsRepository();
+const community = new CommunityRepository();
+
+export async function handleDmMessage(message: Message): Promise<void> {
   if (message.author.bot) return;
-
-  const session = getActiveDmSession(message.author.id);
+  if (message.content.length > 2_000) {
+    await message.reply('Please keep questions under 2,000 characters.');
+    return;
+  }
+  const session = community.getActiveDmSession(message.author.id);
   if (!session) {
-    await message.reply("I don't have an active announcement context with you — check a recent announcement and hit 'Ask DCISM-HELPER' first.");
+    await message.reply(
+      'I do not have an active announcement context. Use “Ask about this” on a recent announcement first.',
+    );
     return;
   }
-
-  const announcement = getAnnouncementById(session.announcement_id);
-  if (!announcement) {
-    await message.reply('The announcement context is no longer available.');
+  const announcement = announcements.findById(session.guild_id, session.announcement_id);
+  if (!announcement || announcement.status !== 'approved') {
+    await message.reply('That announcement context is no longer available.');
     return;
   }
-
   const answer = await answerFromContext(announcement.raw_overview, message.content);
-  await message.reply(answer);
-  updateDmSessionLastActive(message.author.id);
+  await message.reply({ content: answer.slice(0, 2_000), allowedMentions: { parse: [] } });
+  community.touchDmSession(message.author.id);
 }

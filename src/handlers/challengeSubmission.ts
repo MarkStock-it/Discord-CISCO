@@ -1,100 +1,109 @@
+import { DateTime } from 'luxon';
 import {
   ActionRowBuilder,
-  ButtonInteraction,
+  type ButtonInteraction,
   ModalBuilder,
-  ModalSubmitInteraction,
+  type ModalSubmitInteraction,
   TextInputBuilder,
   TextInputStyle,
 } from 'discord.js';
-import {
-  getChallenge,
-  hasSubmitted,
-  insertSubmission,
-  markFirstBlood,
-  upsertScoreOnCorrectSolve,
-} from '../lib/db';
+import { AdministrationRepository, ChallengesRepository } from '../lib/db';
+import { buildCustomId, parseCustomId } from '../interactions/customId';
+import { UserInputError } from '../lib/errors';
 import { evaluateSubmission } from '../lib/gemini';
 
-const DIFFICULTY_POINTS: Record<string, number> = { easy: 5, medium: 10, hard: 15 };
+const challenges = new ChallengesRepository();
+const administration = new AdministrationRepository();
+const DIFFICULTY_POINTS = { easy: 5, medium: 10, hard: 15 } as const;
 
-export async function handleChallengeButton(interaction: ButtonInteraction) {
-  const challengeId = Number(interaction.customId.replace('challenge_submit_', ''));
-  const challenge = getChallenge(challengeId);
-
+export async function handleChallengeButton(interaction: ButtonInteraction): Promise<void> {
+  const parsed = parseCustomId(interaction.customId);
+  if (parsed?.namespace !== 'challenge' || parsed.action !== 'submit') return;
+  if (!interaction.guildId) throw new UserInputError('This challenge is no longer available.');
+  const challenge = challenges.findById(interaction.guildId, parsed.entityId);
   if (!challenge) {
     await interaction.reply({ content: 'This challenge is no longer available.', ephemeral: true });
     return;
   }
-
-  if (hasSubmitted(challengeId, interaction.user.id)) {
-    await interaction.reply({ content: "You've already submitted an answer for this one.", ephemeral: true });
+  if (challenges.hasSubmitted(interaction.guildId, challenge.id, interaction.user.id)) {
+    await interaction.reply({
+      content: 'You already submitted an answer for this challenge.',
+      ephemeral: true,
+    });
     return;
   }
 
   const modal = new ModalBuilder()
-    .setCustomId(`challenge_answer_${challengeId}`)
-    .setTitle('Submit Your Answer');
-
+    .setCustomId(buildCustomId('challenge', 'answer', challenge.id))
+    .setTitle('Submit your answer');
   const input = new TextInputBuilder()
     .setCustomId('answer')
-    .setLabel('Your answer / approach')
+    .setLabel('Your answer or approach')
     .setStyle(TextInputStyle.Paragraph)
+    .setMinLength(3)
+    .setMaxLength(4_000)
     .setRequired(true);
-
   modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(input));
   await interaction.showModal(modal);
 }
 
-export async function handleChallengeModalSubmit(interaction: ModalSubmitInteraction) {
-  const challengeId = Number(interaction.customId.replace('challenge_answer_', ''));
-  const challenge = getChallenge(challengeId);
-
+export async function handleChallengeModalSubmit(
+  interaction: ModalSubmitInteraction,
+): Promise<void> {
+  const parsed = parseCustomId(interaction.customId);
+  if (parsed?.namespace !== 'challenge' || parsed.action !== 'answer') return;
+  if (!interaction.guildId) throw new UserInputError('This challenge is no longer available.');
+  const challenge = challenges.findById(interaction.guildId, parsed.entityId);
   if (!challenge) {
     await interaction.reply({ content: 'This challenge is no longer available.', ephemeral: true });
     return;
   }
-
-  if (hasSubmitted(challengeId, interaction.user.id)) {
-    await interaction.reply({ content: "You've already submitted an answer for this one.", ephemeral: true });
+  if (challenges.hasSubmitted(interaction.guildId, challenge.id, interaction.user.id)) {
+    await interaction.reply({
+      content: 'You already submitted an answer for this challenge.',
+      ephemeral: true,
+    });
     return;
   }
 
   await interaction.deferReply({ ephemeral: true });
-
-  const answerText = interaction.fields.getTextInputValue('answer');
-  const { correct, feedback } = await evaluateSubmission(
+  const answerText = interaction.fields.getTextInputValue('answer').trim();
+  const evaluation = await evaluateSubmission(
     challenge.question,
     challenge.expected_approach,
     answerText,
   );
-
-  let points = 0;
-  let streakNote = '';
-  let firstBloodNote = '';
-
-  if (correct) {
-    points = DIFFICULTY_POINTS[challenge.difficulty] ?? 5;
-
-    if (!challenge.first_blood_user_id) {
-      markFirstBlood(challengeId, interaction.user.id);
-      points += 5;
-      firstBloodNote = ' 🩸 First correct answer today — bonus points!';
-    }
-
-    const { streak } = upsertScoreOnCorrectSolve(interaction.user.id, points);
-    if (streak > 1) {
-      streakNote = ` 🔥 ${streak}-day streak!`;
-    }
-  }
-
-  insertSubmission({
-    challengeId,
+  const timezone = administration.getGuildSettings(interaction.guildId)?.timezone ?? 'Asia/Manila';
+  const now = DateTime.now().setZone(timezone);
+  const result = challenges.recordSubmission({
+    guildId: interaction.guildId,
+    challengeId: challenge.id,
     userId: interaction.user.id,
     answerText,
-    isCorrect: correct,
-    points,
+    isCorrect: evaluation.correct,
+    basePoints: DIFFICULTY_POINTS[challenge.difficulty],
+    solvedDate: now.toISODate()!,
+    previousDate: now.minus({ days: 1 }).toISODate()!,
   });
 
-  const verdict = correct ? `✅ Correct! +${points} pts` : '❌ Not quite.';
-  await interaction.editReply(`${verdict}${firstBloodNote}${streakNote}\n\n_${feedback}_`);
+  if (!result.accepted) {
+    await interaction.editReply({ content: 'Your answer was already recorded.' });
+    return;
+  }
+  const points =
+    evaluation.correct && result.firstBlood
+      ? DIFFICULTY_POINTS[challenge.difficulty] + 5
+      : evaluation.correct
+        ? DIFFICULTY_POINTS[challenge.difficulty]
+        : 0;
+  const verdict = evaluation.correct ? `Correct — ${points} points awarded.` : 'Not quite.';
+  const notes = [
+    result.firstBlood ? 'First correct answer bonus included.' : '',
+    result.streak > 1 ? `${result.streak}-day streak.` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  await interaction.editReply({
+    content: `${verdict}${notes ? ` ${notes}` : ''}\n\n_${evaluation.feedback}_`,
+  });
 }

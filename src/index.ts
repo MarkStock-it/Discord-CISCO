@@ -1,175 +1,167 @@
 import 'dotenv/config';
-import { Client, Collection, GatewayIntentBits, Events, REST, Routes } from 'discord.js';
-import { validateEnvironment } from './lib/config';
-
-validateEnvironment();
-
-import { data as announceCommand, execute as executeAnnounce, handleModalSubmit as handleAnnounceModal } from './commands/announce';
-import { data as feedbackCommand, execute as executeFeedback, handleModalSubmit as handleFeedbackModal } from './commands/feedback';
-import { data as editCommand, execute as executeEdit, handleModalSubmit as handleEditModal } from './commands/edit';
-import { data as deleteCommand, execute as executeDelete } from './commands/delete';
-import { data as findCommand, execute as executeFind } from './commands/find';
-import { data as rsvpCommand, execute as executeRsvps } from './commands/rsvps';
-import { data as digestCommand, execute as executeDigest } from './commands/digest';
-import { data as leaderboardCommand, execute as executeLeaderboard } from './commands/leaderboard';
-import { data as myscoreCommand, execute as executeMyscore } from './commands/myscore';
-import { data as challengeCommand, execute as executeChallenge } from './commands/challenge';
-import { handleButtonInteraction, handleAnnouncementFeedbackModal } from './handlers/buttonInteractions';
-import { handleApprovalButton } from './handlers/approvalButtons';
-import { handleRoleSelect } from './handlers/roleSelect';
+import { Client, Events, GatewayIntentBits, Partials, REST, Routes } from 'discord.js';
+import { commands } from './commands/registry';
+import { checkDatabaseHealth, closeDatabase, getDatabase } from './database/connection';
 import { handleDmMessage } from './handlers/dmMessages';
 import { handleReactionAdd, handleReactionRemove } from './handlers/reactionEvents';
-import { handleChallengeButton, handleChallengeModalSubmit } from './handlers/challengeSubmission';
-import { startReminderJob } from './jobs/reminderJob';
-import { startDigestJob } from './jobs/digestJob';
+import { handleInteractionError } from './interactions/errorHandler';
+import { routeInteraction } from './interactions/router';
 import { scheduleDailyChallenge } from './jobs/dailyChallengeJob';
+import { scheduleBackup } from './jobs/backupJob';
+import { startDigestJob } from './jobs/digestJob';
+import { jobManager } from './jobs/jobManager';
 import { scheduleMonthlyReset } from './jobs/monthlyResetJob';
+import { startReminderJob } from './jobs/reminderJob';
+import { validateEnvironment } from './lib/config';
+import { logger, toErrorContext } from './lib/logger';
+
+const config = validateEnvironment();
+getDatabase();
 
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.DirectMessages, GatewayIntentBits.GuildMessageReactions],
-}) as Client & { commands: Collection<string, unknown> };
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.DirectMessages,
+    GatewayIntentBits.GuildMessageReactions,
+    GatewayIntentBits.MessageContent,
+  ],
+  partials: [Partials.Channel, Partials.Message, Partials.Reaction, Partials.User],
+  allowedMentions: { parse: [], repliedUser: false },
+});
 
-client.commands = new Collection();
-
-const commands = [announceCommand.toJSON(), feedbackCommand.toJSON(), editCommand.toJSON(), deleteCommand.toJSON(), findCommand.toJSON(), rsvpCommand.toJSON(), digestCommand.toJSON(), leaderboardCommand.toJSON(), myscoreCommand.toJSON(), challengeCommand.toJSON()];
-
-async function registerCommands() {
-  const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN || '');
-  const guildId = process.env.DISCORD_GUILD_ID;
-  if (!guildId) {
-    throw new Error('DISCORD_GUILD_ID is required');
-  }
-  await rest.put(Routes.applicationGuildCommands(process.env.DISCORD_CLIENT_ID || '', guildId), { body: commands });
+async function registerCommands(): Promise<void> {
+  const rest = new REST({ version: '10' }).setToken(config.DISCORD_TOKEN);
+  await rest.put(
+    Routes.applicationGuildCommands(config.DISCORD_CLIENT_ID, config.DISCORD_GUILD_ID),
+    {
+      body: commands.map((command) => command.data.toJSON()),
+    },
+  );
 }
 
-client.once(Events.ClientReady, async (readyClient) => {
-  console.log(`Logged in as ${readyClient.user.tag}`);
-  await registerCommands();
-  console.log('Registered slash commands');
-  startReminderJob(readyClient);
-  startDigestJob(readyClient);
-  scheduleDailyChallenge(readyClient);
-  scheduleMonthlyReset(readyClient);
-});
-
-client.on(Events.InteractionCreate, async (interaction) => {
+async function onReady(readyClient: Client<true>): Promise<void> {
   try {
-    if (interaction.isChatInputCommand()) {
-      if (interaction.commandName === 'announce') {
-        await executeAnnounce(interaction);
-        return;
-      }
-      if (interaction.commandName === 'feedback') {
-        await executeFeedback(interaction);
-        return;
-      }
-      if (interaction.commandName === 'edit') {
-        await executeEdit(interaction);
-        return;
-      }
-      if (interaction.commandName === 'delete') {
-        await executeDelete(interaction);
-        return;
-      }
-      if (interaction.commandName === 'find') {
-        await executeFind(interaction);
-        return;
-      }
-      if (interaction.commandName === 'rsvps') {
-        await executeRsvps(interaction);
-        return;
-      }
-      if (interaction.commandName === 'digest') {
-        await executeDigest(interaction);
-        return;
-      }
-      if (interaction.commandName === 'leaderboard') {
-        await executeLeaderboard(interaction);
-        return;
-      }
-      if (interaction.commandName === 'myscore') {
-        await executeMyscore(interaction);
-        return;
-      }
-      if (interaction.commandName === 'challenge') {
-        await executeChallenge(interaction);
-        return;
-      }
-    }
-
-    if (interaction.isStringSelectMenu()) {
-      await handleRoleSelect(interaction);
-      return;
-    }
-
-    if (interaction.isModalSubmit()) {
-      if (interaction.customId.startsWith('challenge_answer_')) {
-        await handleChallengeModalSubmit(interaction);
-        return;
-      }
-      if (interaction.customId === 'announce-modal') {
-        await handleAnnounceModal(interaction);
-        return;
-      }
-      if (interaction.customId.startsWith('edit-modal:')) {
-        await handleEditModal(interaction);
-        return;
-      }
-      if (interaction.customId === 'feedback-modal' || interaction.customId.startsWith('feedback-announcement:')) {
-        if (interaction.customId === 'feedback-modal') {
-          await handleFeedbackModal(interaction);
-        } else {
-          await handleAnnouncementFeedbackModal(interaction);
-        }
-        return;
-      }
-    }
-
-    if (interaction.isButton()) {
-      if (interaction.customId.startsWith('challenge_submit_')) {
-        await handleChallengeButton(interaction);
-        return;
-      }
-      if (interaction.customId.startsWith('approval:')) {
-        await handleApprovalButton(interaction);
-        return;
-      }
-      await handleButtonInteraction(interaction);
+    await registerCommands();
+    const health = checkDatabaseHealth();
+    logger.info(
+      {
+        event: 'application.ready',
+        botUserId: readyClient.user.id,
+        commandCount: commands.length,
+        guildCount: readyClient.guilds.cache.size,
+        databaseIntegrity: health.integrity,
+        foreignKeyViolations: health.foreignKeyViolations,
+        aiConfigured: Boolean(config.GEMINI_API_KEY),
+      },
+      'Discord bot ready',
+    );
+    startReminderJob(readyClient);
+    startDigestJob(readyClient, config.DISCORD_GUILD_ID);
+    scheduleDailyChallenge(readyClient, config.DISCORD_GUILD_ID);
+    scheduleMonthlyReset(readyClient, config.DISCORD_GUILD_ID);
+    scheduleBackup();
+    if (config.NODE_ENV === 'production' && !config.BACKUPS_ENABLED) {
+      logger.warn(
+        { event: 'database.backup.disabled' },
+        'Automated database backups are disabled in production',
+      );
     }
   } catch (error) {
-    console.error('Interaction handling failed:', error);
-    if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
-      await interaction.reply({ content: 'Something went wrong while handling that request. Please try again in a moment.', ephemeral: true });
-    }
+    logger.fatal(
+      { event: 'startup.failed', ...toErrorContext(error) },
+      'Startup initialization failed',
+    );
+    await shutdown('startup-failure', 1);
+  }
+}
+
+async function onInteraction(interaction: Parameters<typeof routeInteraction>[0]): Promise<void> {
+  try {
+    await routeInteraction(interaction);
+  } catch (error) {
+    await handleInteractionError(interaction, error);
+  }
+}
+
+client.once(Events.ClientReady, (readyClient) => {
+  void onReady(readyClient);
+});
+client.on(Events.InteractionCreate, (interaction) => {
+  void onInteraction(interaction);
+});
+
+client.on(Events.MessageReactionAdd, (reaction, user) => {
+  try {
+    handleReactionAdd(reaction, user);
+  } catch (error) {
+    logger.error(
+      { event: 'reaction.add.failed', ...toErrorContext(error) },
+      'Reaction handler failed',
+    );
   }
 });
 
-client.on(Events.MessageReactionAdd, async (reaction, user) => {
+client.on(Events.MessageReactionRemove, (reaction, user) => {
   try {
-    await handleReactionAdd(reaction, user);
+    handleReactionRemove(reaction, user);
   } catch (error) {
-    console.error('Reaction add handling failed:', error);
+    logger.error(
+      { event: 'reaction.remove.failed', ...toErrorContext(error) },
+      'Reaction handler failed',
+    );
   }
 });
 
-client.on(Events.MessageReactionRemove, async (reaction, user) => {
+async function onMessage(message: Parameters<typeof handleDmMessage>[0]): Promise<void> {
+  if (!message.channel.isDMBased()) return;
   try {
-    await handleReactionRemove(reaction, user);
+    await handleDmMessage(message);
   } catch (error) {
-    console.error('Reaction remove handling failed:', error);
+    logger.error({ event: 'dm.failed', ...toErrorContext(error) }, 'DM handler failed');
   }
+}
+
+client.on(Events.MessageCreate, (message) => {
+  void onMessage(message);
 });
 
-client.on(Events.MessageCreate, async (message) => {
-  try {
-    if (message.channel.isDMBased()) {
-      await handleDmMessage(message);
-    }
-  } catch (error) {
-    console.error('DM handling failed:', error);
-  }
+client.on(Events.Error, (error) => {
+  logger.error({ event: 'discord.client.error', ...toErrorContext(error) }, 'Discord client error');
 });
 
-void client.login(process.env.DISCORD_TOKEN).catch((error) => {
-  console.error('Failed to log in to Discord:', error);
+let shuttingDown = false;
+async function shutdown(reason: string, exitCode = 0): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info({ event: 'application.shutdown', reason }, 'Shutting down');
+  jobManager.stopAll();
+  await client.destroy();
+  closeDatabase();
+  process.exitCode = exitCode;
+}
+
+process.once('SIGINT', () => {
+  void shutdown('SIGINT');
+});
+process.once('SIGTERM', () => {
+  void shutdown('SIGTERM');
+});
+process.on('unhandledRejection', (error) => {
+  logger.error(
+    { event: 'process.unhandled_rejection', ...toErrorContext(error) },
+    'Unhandled promise rejection',
+  );
+});
+process.on('uncaughtException', (error) => {
+  logger.fatal(
+    { event: 'process.uncaught_exception', ...toErrorContext(error) },
+    'Uncaught exception',
+  );
+  void shutdown('uncaught-exception', 1);
+});
+
+void client.login(config.DISCORD_TOKEN).catch(async (error: unknown) => {
+  logger.fatal({ event: 'discord.login.failed', ...toErrorContext(error) }, 'Discord login failed');
+  await shutdown('login-failure', 1);
 });

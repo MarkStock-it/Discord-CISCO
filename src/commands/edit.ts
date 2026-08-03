@@ -1,86 +1,142 @@
 import {
   ActionRowBuilder,
-  ChatInputCommandInteraction,
+  type ChatInputCommandInteraction,
   ModalBuilder,
-  ModalSubmitInteraction,
+  type ModalSubmitInteraction,
   PermissionFlagsBits,
   SlashCommandBuilder,
   TextInputBuilder,
   TextInputStyle,
 } from 'discord.js';
-import { getAnnouncementById, updateAnnouncementDetails } from '../lib/db';
+import { AdministrationRepository, AnnouncementsRepository } from '../lib/db';
+import { buildCustomId } from '../interactions/customId';
+import { parseCustomId } from '../interactions/customId';
+import { UserInputError } from '../lib/errors';
 import { summarizeAnnouncement } from '../lib/gemini';
-import { buildAnnouncementEmbed } from '../lib/announcementUtils';
-import { isOwnerOrAuthorizedRole } from '../lib/config';
+import { buildAnnouncementButtons, buildAnnouncementEmbed } from '../lib/announcementUtils';
+import type { BotCommand } from './types';
+
+const announcements = new AnnouncementsRepository();
+const administration = new AdministrationRepository();
 
 export const data = new SlashCommandBuilder()
   .setName('edit')
   .setDescription('Edit an existing announcement')
   .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
-  .addIntegerOption((option) => option.setName('announcement_id').setDescription('Announcement ID').setRequired(true));
+  .addIntegerOption((option) =>
+    option
+      .setName('announcement_id')
+      .setDescription('Announcement ID')
+      .setMinValue(1)
+      .setRequired(true),
+  );
 
-export async function execute(interaction: ChatInputCommandInteraction) {
-  if (!interaction.guild || !interaction.member) {
-    await interaction.reply({ content: 'This command must be used in a server.', ephemeral: true });
-    return;
-  }
+export const command: BotCommand = {
+  data,
+  execute,
+  adminOnly: true,
+  guildOnly: true,
+  cooldownSeconds: 5,
+};
 
-  if (!isOwnerOrAuthorizedRole(interaction)) {
-    await interaction.reply({ content: 'Only the server owner or an authorized role can use this command.', ephemeral: true });
-    return;
-  }
-
+export async function execute(interaction: ChatInputCommandInteraction): Promise<void> {
+  const guildId = interaction.guildId!;
   const id = interaction.options.getInteger('announcement_id', true);
-  const announcement = getAnnouncementById(id);
-  if (!announcement || announcement.channel_id !== interaction.channelId) {
-    await interaction.reply({ content: 'That announcement does not belong to this guild or channel.', ephemeral: true });
+  const announcement = announcements.findById(guildId, id);
+  if (!announcement) {
+    await interaction.reply({ content: 'Announcement not found in this server.', ephemeral: true });
     return;
   }
 
-  const modal = new ModalBuilder().setCustomId(`edit-modal:${id}`).setTitle('Edit announcement');
-
-  const titleInput = new TextInputBuilder().setCustomId('title').setLabel('Title').setStyle(TextInputStyle.Short).setRequired(true).setValue(announcement.title);
-  const overviewInput = new TextInputBuilder().setCustomId('overview').setLabel('Overview').setStyle(TextInputStyle.Paragraph).setRequired(true).setValue(announcement.raw_overview);
-  const pptInput = new TextInputBuilder().setCustomId('ppt_link').setLabel('PPT link').setStyle(TextInputStyle.Short).setRequired(false).setValue(announcement.ppt_link || '');
-  const fbInput = new TextInputBuilder().setCustomId('fb_link').setLabel('Facebook link').setStyle(TextInputStyle.Short).setRequired(false).setValue(announcement.fb_link || '');
-
+  const modal = new ModalBuilder()
+    .setCustomId(buildCustomId('announcement', 'edit', id))
+    .setTitle('Edit announcement');
+  const titleInput = new TextInputBuilder()
+    .setCustomId('title')
+    .setLabel('Title')
+    .setStyle(TextInputStyle.Short)
+    .setMinLength(3)
+    .setMaxLength(200)
+    .setRequired(true)
+    .setValue(announcement.title.slice(0, 200));
+  const overviewInput = new TextInputBuilder()
+    .setCustomId('overview')
+    .setLabel('Overview')
+    .setStyle(TextInputStyle.Paragraph)
+    .setMinLength(10)
+    .setMaxLength(4_000)
+    .setRequired(true)
+    .setValue(announcement.raw_overview.slice(0, 4_000));
+  const pptInput = new TextInputBuilder()
+    .setCustomId('ppt_link')
+    .setLabel('Presentation link')
+    .setStyle(TextInputStyle.Short)
+    .setMaxLength(500)
+    .setRequired(false)
+    .setValue((announcement.ppt_link ?? '').slice(0, 500));
+  const fbInput = new TextInputBuilder()
+    .setCustomId('fb_link')
+    .setLabel('Facebook link')
+    .setStyle(TextInputStyle.Short)
+    .setMaxLength(500)
+    .setRequired(false)
+    .setValue((announcement.fb_link ?? '').slice(0, 500));
   modal.addComponents(
     new ActionRowBuilder<TextInputBuilder>().addComponents(titleInput),
     new ActionRowBuilder<TextInputBuilder>().addComponents(overviewInput),
     new ActionRowBuilder<TextInputBuilder>().addComponents(pptInput),
     new ActionRowBuilder<TextInputBuilder>().addComponents(fbInput),
   );
-
   await interaction.showModal(modal);
 }
 
-export async function handleModalSubmit(interaction: ModalSubmitInteraction) {
-  if (!interaction.customId.startsWith('edit-modal:')) return;
+export async function handleModalSubmit(interaction: ModalSubmitInteraction): Promise<void> {
+  const parsed = parseCustomId(interaction.customId);
+  if (parsed?.namespace !== 'announcement' || parsed.action !== 'edit') return;
+  if (!interaction.guildId) throw new UserInputError('This form must be submitted in a server.');
   await interaction.deferReply({ ephemeral: true });
 
-  const id = Number(interaction.customId.split(':')[1]);
-  const title = interaction.fields.getTextInputValue('title');
-  const overview = interaction.fields.getTextInputValue('overview');
-  const pptLink = interaction.fields.getTextInputValue('ppt_link') || null;
-  const fbLink = interaction.fields.getTextInputValue('fb_link') || null;
-  const summary = await summarizeAnnouncement(overview);
-
-  updateAnnouncementDetails(id, title, overview, summary, pptLink, fbLink, null, null);
-
-  const announcement = getAnnouncementById(id);
+  const announcement = announcements.findById(interaction.guildId, parsed.entityId);
   if (!announcement) {
-    await interaction.editReply({ content: 'Announcement not found.' });
+    await interaction.editReply({ content: 'Announcement not found in this server.' });
     return;
   }
+  const title = interaction.fields.getTextInputValue('title').trim();
+  const overview = interaction.fields.getTextInputValue('overview').trim();
+  const pptLink = interaction.fields.getTextInputValue('ppt_link').trim() || null;
+  const fbLink = interaction.fields.getTextInputValue('fb_link').trim() || null;
+  const summary = await summarizeAnnouncement(overview);
 
-  const channel = interaction.guild?.channels.cache.get(announcement.channel_id) || null;
-  if (channel?.isTextBased()) {
+  announcements.updateDetails(interaction.guildId, parsed.entityId, {
+    title,
+    rawOverview: overview,
+    summary,
+    pptLink,
+    fbLink,
+    eventTime: announcement.event_time,
+    targetRoleId: announcement.target_role_id,
+  });
+
+  const channel = await interaction.client.channels
+    .fetch(announcement.channel_id)
+    .catch(() => null);
+  if (channel?.isTextBased() && 'messages' in channel && announcement.message_id) {
     const message = await channel.messages.fetch(announcement.message_id).catch(() => null);
     if (message) {
-      const embed = buildAnnouncementEmbed(title, summary);
-      await message.edit({ embeds: [embed] });
+      await message.edit({
+        embeds: [buildAnnouncementEmbed(title, summary)],
+        components: [buildAnnouncementButtons(parsed.entityId, pptLink, fbLink)],
+        allowedMentions: { parse: [] },
+      });
     }
   }
 
-  await interaction.editReply({ content: 'Announcement updated.' });
+  administration.addAudit({
+    guildId: interaction.guildId,
+    actorUserId: interaction.user.id,
+    action: 'announcement.edited',
+    entityType: 'announcement',
+    entityId: String(parsed.entityId),
+  });
+  await interaction.editReply({ content: `Announcement #${parsed.entityId} was updated.` });
 }
